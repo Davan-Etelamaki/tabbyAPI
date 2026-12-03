@@ -548,7 +548,7 @@ class ExllamaV3Container:
             draft_mode == "model" and bool(draft_model_name)
         )
         _ngm = draft_args.get("ngram_match_min")
-        # patch-19 hybrid-lane-unmute: an explicitly configured ngram_match_min is
+        # hybrid-lane-unmute: an explicitly configured ngram_match_min is
         # honored in EVERY draft mode (the native lane merges live-context with the
         # corpus slot at job.py:1855-1873; the old ternary zeroed it on mtp boots,
         # leaving no way to run store+ngram beside MTP). Unset keeps status quo:
@@ -2574,7 +2574,7 @@ class ExllamaV3Container:
                 await job.cancel()
 
     def note_incoming_request(self) -> None:
-        # p25 admission hint (see exllamav3 generator.iterate). 16 hinted rounds at one page
+        # Admission hint (see exllamav3 generator.iterate). 16 hinted rounds at one page
         # each ~ a ~1.5 s fast window - enough for a new request handler (several event-loop
         # passes) to finish tokenizing and enqueue while a long prefill is in flight.
         gen = getattr(self.generator, "generator", None)

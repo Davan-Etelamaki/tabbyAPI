@@ -214,11 +214,11 @@ class TypedStreamingTests(unittest.TestCase):
         expected = qwen3_coder.parse_toolcalls(text, param_types=self.types)[0].function.arguments
         self.assertEqual(assembled[0]["args"], expected)
         self.assertEqual(json.loads(expected)["path"], "123")
-        # Fork release model: this streamer buffers a block and flushes its fragments
-        # when the block clears the end-of-stream release guard (tabbyAPI-463), so
-        # per-chunk frame counts cannot observe streaming onset here. What the fork
-        # observes instead is the schema's value authority: a digit-led declared
-        # string stays a string, which no type-guessing path produces.
+        # Release model: the streamer buffers a block and flushes fragments once
+        # it clears the end-of-stream release guard, so per-chunk frame
+        # counts cannot observe streaming onset here. What this asserts instead
+        # is the schema's value authority: a digit-led declared string stays
+        # a string, which no type-guessing path produces.
         self.assertEqual(json.loads(assembled[0]["args"])["path"], "123")
 
     def test_untyped_value_is_held_until_it_cannot_be_json(self):
@@ -280,8 +280,8 @@ class WiringTests(unittest.IsolatedAsyncioTestCase):
         chunks = wiring.pieces(wiring.RS + "thinking" + wiring.RE) + wiring.pieces(text)
         frames, _ = await wiring.run_collector(wiring.make_mc(chunks), wiring.make_request())
         tool_frames = [f for f in frames if isinstance(f, dict) and f.get("delta_tool_calls")]
-        # Fork release model flushes a block when it clears the end-of-stream guard
-        # (tabbyAPI-463), so fragment count is not the signal here. The city value is
+        # Release model: a block flushes when it clears the end-of-stream guard,
+        # so fragment count is not the signal here. The city value is
         # declared string in the request and digit-led: the schema reaching the
         # collector is proven by "123" staying a string, which the schema-less
         # coercion path would deliver as the number 123.

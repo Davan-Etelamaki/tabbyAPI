@@ -454,7 +454,7 @@ class MalformedSequenceTests(ToolCallContractMixin, unittest.TestCase):
     def test_unclosed_function_at_end_of_stream(self):
         # Release-on-close guard: the EOS regex needs a closing tag and drops
         # the call; the streamer now withholds the fragments too (never
-        # released), so the client and parser agree on zero calls. verify()
+        # released), so the client and parser agree on zero calls. verify
         # still reports the internal difference and never raises.
         inner = func("a", [("x", "\n1\n")], wrapped=False)
         text = self.wrap(inner[: -len(self.FC)])
@@ -806,13 +806,13 @@ class FuzzHardeningTests(ToolCallContractMixin, unittest.TestCase):
 
 
 class ReleaseGuardRegressionTests(unittest.TestCase):
-    """Regression for the two production divergence classes (SECON-458):
+    """Regression for the two divergence classes that broke production:
     markup quoted inside a parameter value, and a call truncated at
     max_tokens. Both must suppress fragments before release so the client
     never dispatches a phantom name or a partial call."""
 
     def test_unknown_name_filtered(self):
-        # The production signature (SECON-458): quoted wire markup that the
+        # The production signature: quoted wire markup that the
         # channel parser routes into the TOOL channel becomes a structurally
         # valid call with a name lifted from the quote. Both emission paths
         # would emit it; the name guard drops it against the request's tool

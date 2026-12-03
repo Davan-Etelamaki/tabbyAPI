@@ -35,7 +35,7 @@ DETECT = FormatSignature(
     reasoning_tags=("<think>", "</think>"),
 )
 
-# Tag constants: a literal close tag is only a boundary when boundary_state()
+# Tag constants: a literal close tag is only a boundary when boundary_state
 # allows what follows it, so these are compared against the text, not used as regexes.
 CALL_CLOSE = "</" + "tool_call>"
 FUNC_CLOSE = "</" + "function>"
@@ -50,7 +50,7 @@ _FUNC_OPEN_SCAN = re.compile("<" + "function=([^>" + chr(92) + "s]+)[^>]*>")
 _PARAM_OPEN_SCAN = re.compile("<" + "parameter=([^>" + chr(92) + "s]+)[^>]*>")
 
 
-# ─── Boundary scan (tabbyAPI-463) ─────────────────────────────────────────────
+# ─── Boundary scan ─────────────────────────────────────────────
 # WHY: this parser matched each block with a non-greedy regex and took the FIRST
 # close tag. An argument value that has to carry literal call markup - the shape
 # every coding agent produces when it writes a file, a shell command or a prompt

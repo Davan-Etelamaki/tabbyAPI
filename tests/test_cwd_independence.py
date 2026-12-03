@@ -1,6 +1,6 @@
 """Runtime paths must not depend on the process working directory.
 
-Measured in production 2026-11-17: the checkout a running engine was started from
+Measured in production: the checkout a running engine was started from
 was deleted, which unlinked the process working directory. `os.getcwd()` then
 raises FileNotFoundError for the life of the process, so every relative runtime
 path -- the draft-model directory, the log sink, the templates directory --
@@ -198,7 +198,7 @@ def test_no_relative_path_literal_remains_in_served_code():
 
     `resolve()` and `abspath()` call `os.getcwd()`, and a relative `open()`/`glob()`
     resolves against the working directory too, so any literal relative path in
-    served code reintroduces the 2026-11-17 outage. The names in `common/paths.py`
+    served code reintroduces the outage. The names in `common/paths.py`
     are the only sanctioned roots.
     """
 

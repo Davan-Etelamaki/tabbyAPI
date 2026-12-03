@@ -166,7 +166,7 @@ async def chat_completion_request(
     If stream = true, this returns an SSE stream.
     """
 
-    # p25: hint the engine a request is arriving so in-flight prefill rounds shrink briefly
+    # Hint the engine a request is arriving so in-flight prefill rounds shrink briefly
     # and this handler can reach enqueue between chunks instead of after the whole prefill.
     note = getattr(model.container, "note_incoming_request", None)
     if note is not None:
@@ -289,7 +289,7 @@ async def systemone_request(request: Request, data: SystemOneRequest) -> SystemO
 
 # Tokenize / detokenize endpoints (llama.cpp-compatible shapes, also under /v1).
 # The jev toolchain calls /tokenize at the ROOT and reads tokens + count;
-# /detokenize callers read prompt. Measured 2026-10-04: absent (404) on the
+# /detokenize callers read prompt. Measured : absent (404) on the
 # running build, which fails the jev-medium repoint gate (BACKLOG item 29).
 
 class TokenizeRequest(BaseModel):
@@ -359,10 +359,10 @@ async def embeddings(request: Request, data: EmbeddingsRequest) -> EmbeddingsRes
 
     return response
 
-# p47: Anthropic Messages + OpenAI Responses dialects (text-only v1)
+# Anthropic Messages + OpenAI Responses dialects (text-only v1)
 from endpoints.OAI import compat  # noqa: E402
 router.include_router(compat.router)
 
-# p48: server-side conversation parking (v1)
+# Server-side conversation parking (v1)
 from endpoints.OAI import parking  # noqa: E402
 router.include_router(parking.router)

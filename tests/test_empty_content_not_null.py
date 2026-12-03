@@ -43,7 +43,7 @@ class EmptyContentTests(unittest.TestCase):
         self.assertEqual(message["content"], "")
 
     # No whitespace-only test here on purpose: deciding that content is empty is the collector's
-    # job (it uses full_content.strip()), so whitespace never reaches this function as content.
+    # job (it uses full_content.strip), so whitespace never reaches this function as content.
     # Asserting a trim at this layer would test a rule the code does not have.
 
     def test_real_content_is_untouched(self):

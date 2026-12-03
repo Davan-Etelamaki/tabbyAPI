@@ -59,7 +59,7 @@ class CompletionRespChoice(BaseModel):
 class CompletionRequest(CommonCompletionRequest):
     """Represents a completion request."""
 
-    # p29-follow (tabbyAPI-06): a List[int] prompt is passed through as exact
+    # A List[int] prompt is passed through as exact
     # token ids (llama.cpp-compatible). A List[str] stays a batch of prompts;
     # a single token-id prompt is detected by its int elements.
     prompt: Union[str, List[str], List[int]]

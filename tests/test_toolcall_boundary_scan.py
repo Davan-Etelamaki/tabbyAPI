@@ -1,4 +1,4 @@
-"""Boundary-scan tests for the qwen3_coder parser (tabbyAPI-09).
+"""Boundary-scan tests for the qwen3_coder parser .
 
 Tag literals are assembled from chr() so this file, and any transport carrying it
 inside a tool-call payload, never contains raw call markup.
