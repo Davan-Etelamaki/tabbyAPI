@@ -52,9 +52,13 @@ from endpoints.OAI.utils.stream_parser import (
 from endpoints.OAI.utils.tools import (
     get_toolcall_tags,
     parse_toolcalls,
+    supports_delta_streaming,
 )
-from endpoints.OAI.utils.toolcall_formats.common import param_types_from_tools
-from endpoints.OAI.utils.toolcall_stream import make_delta_streamer
+from endpoints.OAI.utils.toolcall_stream import QwenToolCallDeltaStreamer
+from endpoints.OAI.utils.toolcall_formats.common import (
+    param_types_from_tools,
+    tool_names_from_tools,
+)
 from endpoints.OAI.utils.common_ import aggregate_usage_stats, get_timings, get_usage_stats
 
 
@@ -178,11 +182,18 @@ def _compose_response(
 
     choices = []
     for generation in generations:
+        tool_calls = generation.get("tool_calls") or None
+        content = generation.get("content")
+        # tabbyAPI-02: `or None` re-collapsed the empty string the collector
+        # returns back into null; both sites must agree (content stays "").
+        if content is None and tool_calls is None:
+            content = ""
+
         message = ChatCompletionMessage(
             role="assistant",
-            content=generation.get("content") or None,
+            content=content,
             reasoning_content=generation.get("reasoning_content") or None,
-            tool_calls=generation.get("tool_calls") or None,
+            tool_calls=tool_calls,
         )
 
         choices.append(
@@ -743,7 +754,7 @@ def _parse_tool_calls(
     text: str,
     tool_format: str,
     label: str,
-    param_types: Optional[dict] = None,
+    param_types: dict | None = None,
 ) -> list:
     """
     Parse collected tool calls and convert to OAI format.
@@ -887,13 +898,14 @@ async def _chat_stream_collector(
     # OpenAI-style tool call fragments as they are generated instead of one
     # complete delta at end of stream. The end-of-stream parse stays as the
     # fallback whenever the streamer produced nothing.
-    # Parameter types declared by the request's tools: a string parameter is
-    # never reinterpreted as a JSON literal, and the delta streamer can emit it
-    # as it is generated
-    param_types = param_types_from_tools(params.tools)
+    # Parameter types declared by the request's tool schemas: the authority for
+    # value coercion in the end-of-stream parse and for streaming decisions.
+    param_types = param_types_from_tools(params.tools) if use_tool else None
     tool_streamer = None
-    if streaming_mode and use_tool:
-        tool_streamer = make_delta_streamer(tool_format, param_types)
+    if streaming_mode and use_tool and supports_delta_streaming(tool_format):
+        tool_streamer = QwenToolCallDeltaStreamer(
+            param_types, tool_names_from_tools(params.tools)
+        )
 
     # Reasoning budget: when the reasoning phase exceeds the budget, force
     # end-of-reasoning tokens into the output stream so the model answers
@@ -1030,12 +1042,7 @@ async def _chat_stream_collector(
                         # Fragments were streamed; the client assembles the
                         # calls itself, so only cross-check against the
                         # authoritative parse and close the finish reason.
-                        tool_streamer.verify(full_tool, label)
-                        names = tool_streamer.names
-                        xlogger.info(
-                            f"{label}: streamed {len(names)} tool call"
-                            f"{'' if len(names) == 1 else 's'} ({tool_format}): " + ", ".join(names)
-                        )
+                        tool_streamer.verify(full_tool, request_id)
                     else:
                         generation["delta_tool_calls"] = _parse_tool_calls(
                             full_tool, tool_format, label, param_types
