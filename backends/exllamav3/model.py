@@ -38,6 +38,7 @@ from backends.exllamav3.sampler import (
 from backends.exllamav3.utils import exllama_supports_nccl
 from backends.exllamav3.vision import clear_image_embedding_cache, image_embedding_cache
 from common.concurrency import iterate_in_threadpool
+from common.paths import runtime_path
 from common.gen_logging import (
     format_settings,
     log_generation_params,
@@ -216,6 +217,8 @@ def _describe_reasoning_settings(reasoning_params: BaseSamplerRequest) -> str:
     return ", ".join(parts)
 
 
+from . import global_store as _gs
+_gs.install()
 class JobGroup:
     """The jobs of a single request, cancelled together."""
 
@@ -237,7 +240,7 @@ class ExllamaV3Container:
     """Model container for the ExLlamaV3 backend."""
 
     # Exposed model information
-    model_dir: pathlib.Path = pathlib.Path("models")
+    model_dir: pathlib.Path = runtime_path("models")
     draft_model_dir: Optional[pathlib.Path] = None
     prompt_template: Optional[PromptTemplate] = None
     tool_format: Optional[str] = None
@@ -297,6 +300,7 @@ class ExllamaV3Container:
     draft_confidence: float = 0.4
     ngram_match_min: int = 0
     hybrid_draft_tokens: int = 0
+    replay_max_tokens: int = 0
     draft_max_rows: int = 0
     sparse_draft_head: int = 0
     recurrent_checkpoint_interval: Optional[int] = None
@@ -421,6 +425,96 @@ class ExllamaV3Container:
             self.config.infer_params.embed_stream_from_disk = True
             xlogger.info("Streaming token embeddings from disk (embed_stream_from_disk).")
 
+        # Inkling sliding-decode CUDA-graph capture pilot. Unset defers to the
+        # engine default (off = eager control arm, bit-identical); a failed
+        # capture falls back to that arm on the engine side regardless
+        inkling_attn_graph = unwrap(kwargs.get("inkling_attn_graph"), None)
+        if inkling_attn_graph is not None:
+            self.config.infer_params.inkling_attn_graph = inkling_attn_graph
+            xlogger.info(
+                f"Sliding-attention graph capture set to"
+                f" {'ON' if inkling_attn_graph else 'OFF'} (inkling_attn_graph)."
+            )
+
+        # Inkling key-tiled online-softmax prefill arm. Unset defers to the
+        # engine default (off = the current query-tiled body, bit-identical);
+        # on is numerically-equivalent (<=1e-4 abs), not bit-identical
+        inkling_attn_keytile = unwrap(kwargs.get("inkling_attn_keytile"), None)
+        if inkling_attn_keytile is not None:
+            self.config.infer_params.inkling_attn_keytile = inkling_attn_keytile
+            xlogger.info(
+                f"Key-tiled prefill attention set to"
+                f" {'ON' if inkling_attn_keytile else 'OFF'} (inkling_attn_keytile)."
+            )
+
+        # Inkling bias-fused prefill attention arm. Unset defers to the engine
+        # default (off = the served body, bit-identical); on folds the bias
+        # band and the softmax epilogue into the block-sized scores plane and
+        # is numerically-equivalent (<=1e-4 abs), not bit-identical
+        inkling_attn_biasfuse = unwrap(kwargs.get("inkling_attn_biasfuse"), None)
+        if inkling_attn_biasfuse is not None:
+            self.config.infer_params.inkling_attn_biasfuse = inkling_attn_biasfuse
+            xlogger.info(
+                f"Bias-fused prefill attention set to"
+                f" {'ON' if inkling_attn_biasfuse else 'OFF'} (inkling_attn_biasfuse)."
+            )
+
+        # Routed-expert weight-residence ledger for the Inkling 2 MoE block.
+        # Unset defers to the engine default (off = the ledger is never
+        # entered, bit-identical); on censuses which device each routed
+        # expert's weights sit on and logs INKLING-MOE-EXPERTX periodically
+        inkling_moe_expert_residency_ledger = unwrap(
+            kwargs.get("inkling_moe_expert_residency_ledger"), None
+        )
+        if inkling_moe_expert_residency_ledger is not None:
+            self.config.infer_params.inkling_moe_expert_residency_ledger = (
+                inkling_moe_expert_residency_ledger
+            )
+            xlogger.info(
+                f"Routed-expert residence ledger set to"
+                f" {'ON' if inkling_moe_expert_residency_ledger else 'OFF'}"
+                f" (inkling_moe_expert_residency_ledger)."
+            )
+
+        # Persisting-L2 window over the Inkling 2 decode row span.
+        # Unset defers to the engine default (off = the policy is never armed:
+        # neither cudaDeviceSetLimit nor cudaStreamSetAttribute is issued and no
+        # device attribute is queried, so the served path stays byte-identical).
+        # On carves a slice of L2 and steers the attention stream's row span onto
+        # it with everything else evict-first; a card or address range that cannot
+        # honour it logs INKLING-L2WIN DECLINED and keeps ordinary L2 behaviour.
+        inkling_attn_l2win = unwrap(kwargs.get("inkling_attn_l2win"), None)
+        if inkling_attn_l2win is not None:
+            self.config.infer_params.inkling_attn_l2win = inkling_attn_l2win
+            xlogger.info(
+                f"Persisting-L2 window set to"
+                f" {'ON' if inkling_attn_l2win else 'OFF'} (inkling_attn_l2win)."
+            )
+
+        # Inkling sm_89 flash-prefill attention arm. Unset defers to the engine
+        # default (off = the seam never resolves the kernel, bit-identical); on
+        # keeps the whole softmax in tensor-core accumulators and registers, so no
+        # (kvh, rows, cols) scores plane reaches memory per key block, and folds the
+        # relative-bias band inside the kernel's key-tile loop. Equivalent, not
+        # bit-identical: the engine gates it with a once-per-layer bounded-diff
+        # audit against the fused path (INKLING-FLASHAUDIT), and a geometry or
+        # budget it cannot honour prints INKLING-FLASHDECLINE and falls back.
+        inkling_attn_flashprefill = unwrap(kwargs.get("inkling_attn_flashprefill"), None)
+        if inkling_attn_flashprefill is not None:
+            self.config.infer_params.inkling_attn_flashprefill = inkling_attn_flashprefill
+            xlogger.info(
+                f"Flash-prefill attention set to"
+                f" {'ON' if inkling_attn_flashprefill else 'OFF'} (inkling_attn_flashprefill)."
+            )
+
+        inkling_moe_grouped_ext = unwrap(kwargs.get("inkling_moe_grouped_ext"), None)
+        if inkling_moe_grouped_ext is not None:
+            self.config.infer_params.inkling_moe_grouped_ext = inkling_moe_grouped_ext
+            xlogger.info(
+                f"MoE grouped expert tier set to"
+                f" {'ON' if inkling_moe_grouped_ext else 'OFF'} (inkling_moe_grouped_ext)."
+            )
+
         # Prepare vision model if requested in config
         self.vision_model = None
         self.use_vision = kwargs.get("vision", False)
@@ -453,8 +547,14 @@ class ExllamaV3Container:
         self.use_draft_model = draft_mode == "mtp" or (
             draft_mode == "model" and bool(draft_model_name)
         )
+        _ngm = draft_args.get("ngram_match_min")
+        # patch-19 hybrid-lane-unmute: an explicitly configured ngram_match_min is
+        # honored in EVERY draft mode (the native lane merges live-context with the
+        # corpus slot at job.py:1855-1873; the old ternary zeroed it on mtp boots,
+        # leaving no way to run store+ngram beside MTP). Unset keeps status quo:
+        # 2 on ngram mode, 0 elsewhere. Defaults stay safe.
         self.ngram_match_min = (
-            unwrap(draft_args.get("ngram_match_min"), 2) if draft_mode == "ngram" else 0
+            unwrap(_ngm, 2) if draft_mode == "ngram" else unwrap(_ngm, 0)
         )
         if draft_mode == "ngram" and self.ngram_match_min <= 0:
             raise ValueError("ngram_match_min must be greater than 0 for n-gram drafting")
@@ -474,6 +574,13 @@ class ExllamaV3Container:
         self.hybrid_draft_tokens = unwrap(draft_args.get("hybrid_draft_tokens"), 0)
         if self.hybrid_draft_tokens < 0:
             raise ValueError("hybrid_draft_tokens must be 0 (off) or greater")
+        # Verified replay: ceiling for the hazard-adaptive widening of the hybrid
+        # lane (exllamav3-04). 0 keeps the lane at its static width.
+        self.replay_max_tokens = unwrap(draft_args.get("replay_max_tokens"), 0)
+        if self.replay_max_tokens < 0:
+            raise ValueError("replay_max_tokens must be 0 (off) or greater")
+        if self.replay_max_tokens and not self.hybrid_draft_tokens:
+            raise ValueError("replay_max_tokens requires hybrid_draft_tokens > 0")
 
         # Ceiling on the decoding rows of a speculative round, bsz * (1 + draft
         # tokens): the draft window shrinks as the batch grows so that verifying
@@ -536,6 +643,11 @@ class ExllamaV3Container:
                 f"Using hybrid drafting: {self.hybrid_draft_tokens} tokens drafted from a "
                 "matching earlier passage of the context."
             )
+            if self.replay_max_tokens > self.hybrid_draft_tokens:
+                xlogger.info(
+                    f"Verified replay armed: hybrid rounds widen up to "
+                    f"{self.replay_max_tokens} tokens after fully-accepted rounds."
+                )
         if self.draft_max_rows:
             xlogger.info(
                 f"Draft windows are trimmed to keep speculative rounds within "
@@ -1097,9 +1209,21 @@ class ExllamaV3Container:
         draft_tokens = unwrap(self.draft_num_tokens, default_draft_tokens)
         batch_draft_args = {
             "max_batch_size": self.max_batch_size,
-            "max_history": max(draft_tokens, self.hybrid_draft_tokens),
+            "max_history": max(draft_tokens, self.hybrid_draft_tokens, self.replay_max_tokens),
             "recurrent_dtype": torch.float if self.recurrent_state_fp32 else torch.half,
         }
+
+        # NVFP4/FP8 KV cache (fork exllamav3): CacheLayer_nvfp4 / CacheLayer_fp8,
+        # target cache only — draft cache stays fp16 (parity-pinned upstream semantics)
+        if raw_cache_mode.upper() in ("NVFP4", "FP8"):
+            from exllamav3.cache import CacheLayer_nvfp4, CacheLayer_fp8
+            nv_layer = CacheLayer_nvfp4 if raw_cache_mode.upper() == "NVFP4" else CacheLayer_fp8
+            return Cache(
+                model,
+                max_num_tokens=self.cache_size,
+                layer_type=nv_layer,
+                **batch_draft_args,
+            )
 
         if split_cache_mode:
             draft_k_bits = int(split_cache_mode.group(1))
@@ -1427,12 +1551,14 @@ class ExllamaV3Container:
                 max_batch_size=self.max_batch_size,
                 max_chunk_size=self.chunk_size,
                 recurrent_cache_size=config.memory.sysmem_recurrent_cache * 1024**2,
+                admission_margin_granules=config.memory.admission_margin_granules,
                 cpu_cache_size=config.memory.sysmem_kv_cache * 1024**2,
                 num_draft_tokens=self.draft_num_tokens,
                 dynamic_draft_tokens=self.dynamic_draft,
                 draft_confidence=self.draft_confidence,
                 ngram_match_min=self.ngram_match_min,
                 hybrid_draft_tokens=self.hybrid_draft_tokens,
+                replay_max_tokens=self.replay_max_tokens,
                 draft_max_rows=self.draft_max_rows,
                 sparse_draft_head=self.sparse_draft_head,
                 **checkpoint_kwargs,
@@ -2329,7 +2455,6 @@ class ExllamaV3Container:
             "full_text": full_text,
         }
 
-        # TODO: Add extended draft stats in backend
         if accepted_draft_tokens is not None:
             finish_chunk.update(
                 {
@@ -2337,6 +2462,10 @@ class ExllamaV3Container:
                     "draft_reject": rejected_draft_tokens,
                 }
             )
+            # Engine emits draft_depth only when its telemetry gate is on
+            draft_depth = result.get("draft_depth")
+            if draft_depth:
+                finish_chunk["draft_depth"] = draft_depth
 
         return finish_chunk
 
@@ -2444,6 +2573,15 @@ class ExllamaV3Container:
             if not job.cancelled:
                 await job.cancel()
 
+    def note_incoming_request(self) -> None:
+        # p25 admission hint (see exllamav3 generator.iterate). 16 hinted rounds at one page
+        # each ~ a ~1.5 s fast window - enough for a new request handler (several event-loop
+        # passes) to finish tokenizing and enqueue while a long prefill is in flight.
+        gen = getattr(self.generator, "generator", None)
+        if gen is not None and len(getattr(self.generator, "jobs", {})) > 0:
+            # only hint when the engine already has work; an idle engine admits instantly
+            gen.admission_hint = min(getattr(gen, "admission_hint", 0) + 16, 32)
+
     async def generate_gen(
         self,
         request_id: str,
@@ -2513,7 +2651,9 @@ class ExllamaV3Container:
         stop_conditions = list(set(stop_conditions))
 
         input_ids = [
-            self.encode_prompt(
+            torch.tensor([prompt], dtype=torch.long)
+            if isinstance(prompt, (list, tuple)) and len(prompt) > 0 and isinstance(prompt[0], int)
+            else self.encode_prompt(
                 prompt,
                 add_bos=add_bos_token,
                 encode_special_tokens=True,
