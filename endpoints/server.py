@@ -19,6 +19,7 @@ from common.optional_dependencies import package_version_info
 from common.tabby_config import config
 from endpoints.Kobold import router as KoboldRouter
 from endpoints.OAI import router as OAIRouter
+from endpoints.admin import LoopCountRouter
 from endpoints.core.router import router as CoreRouter
 from endpoints.ui.router import mount_ui
 
@@ -83,6 +84,9 @@ def setup_app(host: Optional[str] = None, port: Optional[int] = None):
 
     # Include core API request paths
     app.include_router(CoreRouter)
+    # Live loop-pass control (P1 LOOPFIN): /admin/loop_count GET+POST,
+    # admin-key auth like the other admin routes
+    app.include_router(LoopCountRouter)
 
     if config.network.web_ui:
         mount_ui(app)

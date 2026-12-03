@@ -10,7 +10,8 @@ from typing import List, Literal, Optional, Union
 
 
 CACHE_SIZES = Literal["FP16", "Q8", "Q6", "Q4"]
-CACHE_TYPE = Union[CACHE_SIZES, constr(pattern=r"^[2-8]\s*,\s*[2-8]$")]
+# NVFP4/FP8 KV cache (exllamav3 CacheLayer_nvfp4/CacheLayer_fp8)
+CACHE_TYPE = Union[CACHE_SIZES, Literal["NVFP4", "FP8"], constr(pattern=r"^[2-8]\s*,\s*[2-8]$")]
 
 
 class Metadata(BaseModel):
@@ -364,6 +365,99 @@ class ModelConfig(BaseConfigModel):
             "Costs about 0.2 s per GiB of offloaded experts at load. Only has an\n"
             "effect with cpu_moe_offload_layers or cpu_moe_split_experts. When\n"
             "unset, defers to the EXL3_MOE_PINNED_ARENA environment variable."
+        ),
+    )
+    inkling_attn_graph: Optional[bool] = Field(
+        None,
+        description=(
+            "Replay the Inkling sliding-window attention body at decode from a\n"
+            "captured CUDA graph (default: None → the engine's off default).\n"
+            "The eager python loop stays the control arm, bit-identical to the\n"
+            "served path; a failed capture falls back to it silently. Set true\n"
+            "to turn the piecewise-capture pilot on for an A/B run."
+        ),
+    )
+    inkling_attn_keytile: Optional[bool] = Field(
+        None,
+        description=(
+            "Split the KEY axis as well as the query axis in Inkling 2 prefill\n"
+            "attention, folding the running max/sum so no (heads, seq, seq)\n"
+            "fp32 scores plane is ever materialised (default: None → the\n"
+            "engine's off default, the current query-tiled body, bit-identical\n"
+            "to the served path). Set true numerically-equivalent (<=1e-4 abs),\n"
+            "NOT bit-identical — rescaling reorders the exp summation.\n"
+            "Intended for long-context ingest A/B."
+        ),
+    )
+    inkling_attn_biasfuse: Optional[bool] = Field(
+        None,
+        description=(
+            "Fold the relative-bias gather and the mask/exp/max/sum softmax\n"
+            "epilogue into the block-sized scores plane of Inkling 2 global\n"
+            "attention, so no (heads, tile, seq) bias plane and no full scores\n"
+            "plane are materialised (default: None → the engine's off default,\n"
+            "the served body, bit-identical to the served path). Set true is\n"
+            "numerically-equivalent (<=1e-4 abs), NOT bit-identical — rescaling\n"
+            "reorders the exp summation. The arm falls back to the served body\n"
+            "when the byte budget leaves no room to fuse. Intended for\n"
+            "long-context ingest A/B."
+        ),
+    )
+    inkling_moe_expert_residency_ledger: Optional[bool] = Field(
+        None,
+        description=(
+            "Census the routed experts' weight residence in the Inkling 2 MoE\n"
+            "block and log INKLING-MOE-EXPERTX periodically: which device each\n"
+            "expert's trellis/suh/svh tensors sit on, and whether their\n"
+            "addresses moved without an unload (default: None → the engine's off\n"
+            "default, the ledger is never entered and the block stays\n"
+            "bit-identical to the served path). Diagnostic only: it sizes the\n"
+            "overlap a routed-expert prefetch would have to hide."
+        ),
+    )
+    inkling_attn_l2win: Optional[bool] = Field(
+        None,
+        description=(
+            "Carve a slice of the GPU's L2 (cudaDeviceSetLimit, once per device)\n"
+            "and steer the Inkling 2 attention stream's decode row span onto it\n"
+            "with hitProp=Persisting and missProp=Streaming, so routed-expert\n"
+            "weight reads evict their own lines instead of the rows a decode step\n"
+            "revisits (default: None → the engine's off default: the policy is\n"
+            "never armed, neither CUDA call is issued, and the served path is\n"
+            "byte-for-byte unchanged). It is a hint: a card or range that cannot\n"
+            "honour it prints INKLING-L2WIN DECLINED and runs with ordinary L2.\n"
+            "Intended for decode-latency A/B on sm_89; no throughput is claimed."
+        ),
+    )
+    inkling_attn_flashprefill: Optional[bool] = Field(
+        None,
+        description=(
+            "Run Inkling 2 global prefill attention through a hand-written sm_89\n"
+            "flash-style kernel: the whole softmax lives in tensor-core accumulators\n"
+            "and registers, so no (kvh, rows, cols) fp32 scores plane reaches memory\n"
+            "per key block, and the relative-bias band is folded inside the kernel's\n"
+            "key-tile loop (default: None → the engine's off default, the seam never\n"
+            "resolves the kernel and the served path is bit-identical). Set true is\n"
+            "equivalent, NOT bit-identical — the accumulation order differs from\n"
+            "torch's, so the engine gates it with a once-per-layer bounded-diff audit\n"
+            "against the fused path (INKLING-FLASHAUDIT) and takes the arm out of\n"
+            "service above its bound. Geometry or budget the plan cannot honour prints\n"
+            "INKLING-FLASHDECLINE and falls back to the fused path. Intended for\n"
+            "long-context ingest A/B on sm_89; no rate is claimed."
+        ),
+    )
+    inkling_moe_grouped_ext: Optional[bool] = Field(
+        None,
+        description=(
+            "Route Inkling 2 MoE multi-token expert work through the two-launch\n"
+            "grouped kernels (gather + gate/up + softcap-swiglu fused into fp16,\n"
+            "then down + one full-order combine) instead of the eager per-group\n"
+            "python chain (default: None → the engine's off default; served path\n"
+            "bit-identical). The tier serves the fp16-dense expert layout and\n"
+            "refuses this pack's exl3 quant layout with a named reason, keeping the\n"
+            "eager chain by refusal, never wrong math; the t == 1 decode and capture\n"
+            "seams keep the host round verbatim. Intended for dispatch A/B on sm_89;\n"
+            "no rate is claimed."
         ),
     )
     layer_map: Optional[Union[List[int], str]] = Field(
@@ -774,10 +868,11 @@ class DraftModelConfig(BaseConfigModel):
         lt=1,
     )
     ngram_match_min: Optional[int] = Field(
-        2,
+        None,
         description=(
-            "Minimum match length for exllamav3 n-gram drafting (default: 2).\n"
-            "Only used when draft_mode is ngram."
+            "Minimum match length for exllamav3 n-gram drafting (default: auto - 2 when draft_mode is ngram, 0 otherwise).\n"
+            "Unset is resolved by the container; a non-null default here would "
+            "leak into every draft mode since the field is always present post-validation."
         ),
     )
     hybrid_draft_tokens: Optional[int] = Field(
@@ -788,6 +883,16 @@ class DraftModelConfig(BaseConfigModel):
             "tokens of the earlier continuation in one verification pass (default: 0,\n"
             "off). Works on top of any draft mode, or on its own. Longer values advance\n"
             "more tokens at prefill speed on a hit, and cost a wider verification pass."
+        ),
+        ge=0,
+    )
+    replay_max_tokens: Optional[int] = Field(
+        0,
+        description=(
+            "Verified replay: ceiling for hazard-adaptive widening of the hybrid\n"
+            "lane. After enough fully-accepted hybrid rounds in a row, the copy\n"
+            "window aims past hybrid_draft_tokens toward this many tokens per\n"
+            "verification pass (default: 0, off). Requires hybrid_draft_tokens > 0."
         ),
         ge=0,
     )
@@ -988,6 +1093,20 @@ class MemoryConfig(BaseConfigModel):
             "Torch's native allocator, which performs better than cudaMallocAsync.\n"
             "Enable this to force the cudaMallocAsync backend instead."
         ),
+    )
+    admission_margin_granules: Optional[int] = Field(
+        8,
+        description=(
+            "Free VRAM headroom demanded on top of a request's prompt tier before the\n"
+            "engine starts ingesting that prompt, in 20 MiB granules (default: 8).\n"
+            "Several large prompts ingested at once peak together and can exhaust the\n"
+            "card; with a gate, a request whose tier does not fit this much free memory\n"
+            "waits in the queue instead and starts when memory frees, while a request\n"
+            "that is already generating never waits. Needs an ExLlamaV3 engine built\n"
+            "with the admission gate (earlier engines ignore the key). 0 prices the tier\n"
+            "alone; raise it for more slack."
+        ),
+        ge=0,
     )
 
 
