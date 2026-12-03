@@ -184,7 +184,7 @@ def _compose_response(
     for generation in generations:
         tool_calls = generation.get("tool_calls") or None
         content = generation.get("content")
-        # tabbyAPI-02: `or None` re-collapsed the empty string the collector
+        # `or None` re-collapsed the empty string the collector
         # returns back into null; both sites must agree (content stays "").
         if content is None and tool_calls is None:
             content = ""

@@ -1,12 +1,12 @@
 """
-p27 v1 — server-side conversation parking (tabbyAPI-08).
+server-side conversation parking .
 
 POST /v1/park holds a conversation (messages + the partial assistant text the
 client saw) under a park_id and the job slot is already free (the client
 disconnected). POST /v1/park/resume re-renders the conversation, appends the
 partial text and runs it through the normal completion pipeline, so the engine
-restores the prefix from the paged cache — measured on lane 2026-10-04 at
-3.7-5.5x vs cold and 98% prefix reuse (notes/p27-parking-feasibility-2026-10-04.md).
+restores the prefix from the paged cache — measured at
+3.7-5.5x vs cold and 98% prefix reuse .
 
 v1 boundaries (honest): parks live in process memory (lost on restart), LRU-capped,
 and parked pages are NOT pinned against cache eviction — pinning needs engine hooks

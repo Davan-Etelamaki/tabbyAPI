@@ -3,10 +3,7 @@
 A relative path resolved against the process working directory breaks when that
 directory moves or is deleted while the server is serving: `Path.resolve()` and
 `os.path.abspath()` call `os.getcwd()`, which raises FileNotFoundError for the
-life of a process whose working directory has been unlinked. Production hit this
-2026-11-17, when the checkout a running engine was started from was removed;
-`GET /v1/models` answered 500 on every poll and its log file became an unlinked
-inode.
+life of a process whose working directory has been unlinked.
 """
 
 import pathlib

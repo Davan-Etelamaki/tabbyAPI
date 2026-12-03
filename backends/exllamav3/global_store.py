@@ -1,4 +1,4 @@
-"""GLOBAL CONTINUATION STORE for exllamav3 ngram drafting (campaign: draft-map).
+"""GLOBAL CONTINUATION STORE for exllamav3 ngram drafting ().
 
 Replaces the session-local suffix-automaton proposer with a GLOBAL,
 deployment-wide continuation store: n-gram keys harvested from every
@@ -7,14 +7,14 @@ ladder lookup 16/8/4, longest key wins, top-1 continuation. Falls back
 to the stock session-local SAM matcher on a store miss (never worse
 than baseline).
 
-Evidence base: infra-stack/draft-map/campaign.md (maps win at depth,
+Evidence base:  (maps win at depth,
 self-heal under staleness, accelerate with density, inert under
 poisoning; recipe: ladder 16/8/4, min key, one tree shape).
 
 Config via env (all optional):
   GS_ENABLE=1  GS_MIN_KEY=4  GS_LADDER=16,8,4  GS_TOPK=1
   GS_STORE=/path/store.bin  GS_DUMP_SECS=300
-Author: draft-map campaign, 2026-10-09. Reviewable in isolation;
+Author:. Reviewable in isolation;
 removal = delete import line.
 """
 import atexit
@@ -49,7 +49,7 @@ _UTOG = [0]
 
 def _union_for(jid):
     # NOTE: must be called ONCE per hit - a multi-call site round-robin
-    # anti-locks the arms (regression 01:12: d_len_n=55, u_len_n=0 despite
+    # anti-locks the arms (regression : d_len_n=55, u_len_n=0 despite
     # u_try=52 -> behaved as union-on). Single-draw wiring is a morning task;
     # until then `auto` is honestly documented as on-equivalent.
     if _UNION_MODE == "on":
@@ -64,7 +64,7 @@ TREE_BETA = float(os.environ.get("GS_TREE_BETA", "-0.05"))
 STORE_PATH = os.environ.get("GS_STORE", "")
 DUMP_SECS = int(os.environ.get("GS_DUMP_SECS", "0"))  # 0 = only save at clean exit
 ENGINE_TREE_T = int(os.environ.get("GS_ENGINE_T", "0"))  # 0 = flat chain (default, production-inert); >0 = engine tree budget
-MAX_KEYS = int(os.environ.get("GS_MAX_KEYS", "1000000"))  # store SIZE is the first-order monotone lever (draft-map L105); dump waits scale with BATCH not total — proven 41ms worst/41ms worst wait at 3M entries 2026-10-10
+MAX_KEYS = int(os.environ.get("GS_MAX_KEYS", "1000000"))  # store SIZE is the first-order monotone lever (); dump waits scale with BATCH not total — proven 41ms worst/41ms worst wait at 3M entries
 
 _lad = {L: {} for L in LADDER}          # L -> {key_tuple: Counter(continuation)}
 _wm = {}                               # job id -> ingested length (watermark)
@@ -77,7 +77,7 @@ def _ingest(seq, spec=frozenset(), jid=None, base=0, n_total=None):
     watermark. Idempotent; stream growth is monotone (append-only jobs).
     jid MUST be a stable per-job key (id(job), not id(seq)) — the caller
     rebuilds seq every step; keying on the fresh list re-ingested the whole
-    context per token and pinned the decode thread (prod incident 2026-10-10,
+    context per token and pinned the decode thread (production incident,
     sub-tok/s). n < w means the id was recycled by a new job: start over.
     base/n_total: seq may be a TAIL slice starting at global index base;
     n_total is the global length. Callers must pass base <= lo - LADDER[0]
@@ -116,24 +116,24 @@ def _ingest(seq, spec=frozenset(), jid=None, base=0, n_total=None):
             e = d.setdefault(k, Counter())
             e[cont] += 1
             if len(e) > ENTRY_CAP * 2:
-                # patch-15 WEAK-SPOT FENCE (bench 2026-10-11): hot keys grew
-                # unbounded fanout; tree_spine walks entry.items() on every
+                # WEAK-SPOT FENCE : hot keys grew
+                # unbounded fanout; tree_spine walks entry.items on every
                 # hit (GS_MODE=tree production) - measured 2.8 ms @1024 and rising
                 # with uptime. Prune at 2x cap to top-ENTRY_CAP by count:
                 # spine hard-bounds (~176 us @64); ev_chain uses top-8 (safe).
                 d[k] = Counter(e.most_common(ENTRY_CAP))
     _wm[jid] = n
     if len(_wm) > 10_000:
-        # patch-17 (register T4: bound unbounded space): watermarks key per
+        # (bound unbounded space): watermarks key per
         # job and jobs END - today's audit found init-only, zero eviction
         # (~14 MB/day class). Prune oldest half by insertion order; a re-
         # appearing old job re-ingests harmlessly (counts are statistical).
         for _wj in list(_wm)[:5_000]:
             _wm.pop(_wj, None)
 
-ENTRY_CAP = int(os.environ.get("GS_ENTRY_CAP", "64"))  # patch-15: max distinct continuations per ladder key
-AGE_SECS = int(os.environ.get("GS_AGE_DAYS", "3")) * 86400  # patch-18-A: decay horizon
-_CONCAT = os.environ.get("GS_CONCAT", "0") == "1"  # patch-20: head-prefix + store-tail
+ENTRY_CAP = int(os.environ.get("GS_ENTRY_CAP", "64"))  # max distinct continuations per ladder key
+AGE_SECS = int(os.environ.get("GS_AGE_DAYS", "3")) * 86400  # decay horizon
+_CONCAT = os.environ.get("GS_CONCAT", "0") == "1"  # head-prefix + store-tail
 _GS_T0 = time.time()  # age reference when no store file exists yet
 EV = os.environ.get("GS_EV", "0") == "1"
 GATE_MIN = int(os.environ.get("GS_GATE", "2"))
@@ -173,12 +173,12 @@ def _tree_spine(entry, draft_length):
         for d in range(1, min(len(cont), draft_length) + 1):
             p = cont[:d]
             nodes[p] = nodes.get(p, 0) + cnt
-    # patch-15b: str(p) tie-break — raw-key compare could mix int/tuple on
-    # pruned-Counter paths (fence test caught it 2026-10-11 13:31); string
+    # str(p) tie-break — raw-key compare could mix int/tuple on
+    # pruned-Counter paths ; string
     # compare is total, deterministic, and keeps shorter-prefix priority.
-    # patch-16: bounded top-B heap. Identical selection to sorted(key)[:B]
+    # bounded top-B heap. Identical selection to sorted(key)[:B]
     # via the same total order (score desc, str tiebreak); cost O(N log N)
-    # -> O(N log B). Decomposition bench 2026-10-11: sort was 453us of the
+    # -> O(N log B). Decomposition bench : sort was 453us of the
     # 1999us uncapped spine; heap measured 80us on the same 8192-node set.
     _key = lambda p: (math.log(nodes[p]) + beta * len(p), str(p))
     top = set(heapq.nlargest(B, nodes, key=_key))
@@ -298,7 +298,7 @@ def _dump():
         return
     try:
         tmp = STORE_PATH + ".tmp"
-        # Chunked dump (wedged-production incident 2026-10-10 ~20:0x): snapshotting
+        # Chunked dump (production incident): snapshotting
         # the WHOLE store under one lock hold stalled decode for minutes as
         # the store grew. One level per lock acquisition, released between
         # levels, so the worst decode stall is ONE level copy (~100 ms at
@@ -331,7 +331,7 @@ def _dump():
                         if c:
                             lvl[k] = dict(c)
                 time.sleep(0.001)              # between batches: decode wins
-        # Thread-only dump. NO FORK: os.fork() of a CUDA-initialized process
+        # Thread-only dump. NO FORK: os.fork of a CUDA-initialized process
         # with 241 GB virtual address space stalls the parent (and corrupts the
         # child) — that is what wedged production a second time. Pickling this
         # private `snap` copy on the dumper thread measured <=78 ms worst-case
@@ -339,7 +339,7 @@ def _dump():
         # so decode keeps running. The old wedge was holding _lock across the
         # whole-store copy, which this batched loop already removed.
         if _stale:
-            # patch-18-A count-aging: snapshot-only decay (live store pays zero
+            # count-aging: snapshot-only decay (live store pays zero
             # during the session; decay lands at restart when the halved file
             # loads back). Singleton drop-out (1//2 -> 0) IS the forgetting.
             # Emits its own line: a fallback that stays silent is a bug twin
@@ -506,7 +506,7 @@ def install():
         return orig(self, draft_length)   # stock session-local fallback
 
     _job.Job.get_ngram_draft = patched
-    # patch-24 (_GS_HYB_V21): hybrid-store v2.1. The 23:39 boot MEASURED two v2
+    # (_GS_HYB_V21): hybrid-store v2.1. The boot MEASURED two v2
     # defects: (a) stats printed every 20 calls -> log flood at system call-rate;
     # (b) first-call ingest ran an O(tail) python loop under the global lock on
     # 10k+ prompts -> decode stalls -> timeouts. v2.1: ingest BOUNDED per call to
@@ -592,12 +592,12 @@ def install():
 
     _WATCH_SECS = float(os.environ.get("GS_WATCH_SECS", "300"))
     def _watchdog():
-        # v2.1 (user 2026-10-13): the old check fired ONCE at import+120s and
+        # v2.1 : the old check fired ONCE at import+120s and
         # counted ONLY the ngram path. Production boots and first big-prompt traffic
         # land past 120s, so EVERY healthy MTP boot was branded "INERT" before
         # the store could possibly have been touched - a false verdict that made
-        # the GS program look dead while it was never actually measured. Proved
-        # live 2026-10-13 23:42: INERT printed while the hybrid hook had served
+        # the the global store look dead while it was never actually measured. Proved
+        # live : INERT printed while the hybrid hook had served
         # 9000+ calls. No timed verdict now: silent while every lane's counter
         # is zero (idle boot is not inert), one live line per window in which
         # EITHER lane (ngram calls or hyb_calls) moved.
@@ -612,7 +612,7 @@ def install():
     _ui("[GS] v3 code loaded")
     _ui(f"[GS] global store installed (ladder {LADDER}, min_key {MIN_KEY}, "
           f"topk {TOPK}, dump {DUMP_SECS}s -> {STORE_PATH or 'off'})")
-# ==== patch-12 MTP-union v2: MTP x FULL ngram union (2026-10-11) ============
+# ==== MTP-union v2: MTP x FULL ngram union ============
 # In draft_mode=mtp the engine bypasses get_ngram_draft, so GS was idle.
 # v2: consult the PATCHED get_ngram_draft (store x context chains, the full
 # ngram union with ladder + arbitration) on every MTP row; if its chain
@@ -622,7 +622,7 @@ def install():
 _MTP_UNION = os.environ.get("GS_MTP_UNION", "on")
 
 def _mtp_union_wanted():
-    # T11 law (2026-10-11): a layer that cuts less load than it adds is a tax.
+    # policy : a layer that cuts less load than it adds is a tax.
     # The bridge can only win rows in an MTP boot; in an ngram boot the row IS
     # the ngram chain, so consultation never yields a longer chain - measured
     # v1: m_try=10,115, m_win=0. Gate to mtp boots (launcher sets GS_MTP_RIDE).
@@ -632,7 +632,7 @@ def _mtp_union_install():
     if not _mtp_union_wanted():
         _ui("[GS] MTP-union idle (ngram boot or GS_MTP_UNION=" + _MTP_UNION +
             "): bridge armed only for MTP boots - ngram rows are the ngram "
-            "chain, consultation there is pure tax (T11)")
+            "chain, consultation there is pure tax")
         return
     try:
         from exllamav3.generator import job as _j
@@ -650,9 +650,9 @@ def _mtp_union_install():
                 if w > 0:
                     _calls["m_try"] += 1
                     if globals().get("_CONCAT", False):
-                        # patch-20 concat: MTP head PREFIX + store TAIL past w, to engine cap.
+                        # concat: MTP head PREFIX + store TAIL past w, to engine cap.
                         # Engine-side tree verify keeps output correct; tail only must beat
-                        # its slot cost (~0.35 ms vs 17.8 ms step) - r90 pricing. globals()
+                        # its slot cost (~0.35 ms vs 17.8 ms step) - measured pricing. globals
                         # lookup: bridge body is exec'd into test namespaces lacking the
                         # module global; a bare name there = swallowed NameError = silent passthrough.
                         _cap = max(w, int(getattr(self.generator, "max_draft_tokens", w)))
