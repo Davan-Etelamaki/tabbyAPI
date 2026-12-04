@@ -1,4 +1,4 @@
-"""Live loop-pass control for the looped-Qwen lane (P1 LOOPFIN).
+"""Live loop-pass control for looped (recurrent) models.
 
 POST /admin/loop_count {"n": int} sets the number of recurrent passes the loaded
 looped model runs per token; GET /admin/loop_count reports the current setting.

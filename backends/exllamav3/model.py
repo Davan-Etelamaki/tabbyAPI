@@ -548,10 +548,10 @@ class ExllamaV3Container:
             draft_mode == "model" and bool(draft_model_name)
         )
         _ngm = draft_args.get("ngram_match_min")
-        # hybrid-lane-unmute: an explicitly configured ngram_match_min is
-        # honored in EVERY draft mode (the native lane merges live-context with the
-        # corpus slot at job.py:1855-1873; the old ternary zeroed it on mtp boots,
-        # leaving no way to run store+ngram beside MTP). Unset keeps status quo:
+        # An explicitly configured ngram_match_min is honored in EVERY draft
+        # mode (the native proposer merges live context with the corpus slot; the
+        # old ternary zeroed it on mtp boots, leaving no way to run store+ngram
+        # beside MTP). Unset keeps status quo:
         # 2 on ngram mode, 0 elsewhere. Defaults stay safe.
         self.ngram_match_min = (
             unwrap(_ngm, 2) if draft_mode == "ngram" else unwrap(_ngm, 0)
@@ -575,7 +575,7 @@ class ExllamaV3Container:
         if self.hybrid_draft_tokens < 0:
             raise ValueError("hybrid_draft_tokens must be 0 (off) or greater")
         # Verified replay: ceiling for the hazard-adaptive widening of the hybrid
-        # lane (exllamav3-04). 0 keeps the lane at its static width.
+        # lane. 0 keeps the lane at its static width.
         self.replay_max_tokens = unwrap(draft_args.get("replay_max_tokens"), 0)
         if self.replay_max_tokens < 0:
             raise ValueError("replay_max_tokens must be 0 (off) or greater")

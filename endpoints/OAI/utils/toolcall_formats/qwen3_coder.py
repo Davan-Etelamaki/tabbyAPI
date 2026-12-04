@@ -57,11 +57,9 @@ _PARAM_OPEN_SCAN = re.compile("<" + "parameter=([^>" + chr(92) + "s]+)[^>]*>")
 # that quotes this wire format - therefore ended the value early, and the tail of
 # that value plus every LATER parameter vanished with no error anywhere:
 # finish_reason=tool_calls, a success result, a silently truncated payload.
-# Census, repro and the failed template-side alternative:
-# Launchers/research/litellm-tool-call-integrity (F1, F8, F10). Measured on the
-# live Flash Next EXL3 engine: 16/16 delivered calls corrupted, and no instruction
-# in the chat template prevents it, because the cut happens here, after generation
-# has already ended.
+# The shapes this rule covers are in tests/test_toolcall_boundary_scan.py. No
+# instruction in the chat template prevents the corruption, because the cut
+# happens here, after generation has already ended.
 #
 # RULE: a close tag ends a parameter value only when what follows it, after
 # whitespace, is something this format allows in that position; anything else is
