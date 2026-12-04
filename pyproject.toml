@@ -14,8 +14,8 @@ build-backend = "setuptools.build_meta"
 py-modules = ["main", "start"]
 
 [tool.setuptools.packages.find]
-# `tests` ships on purpose: setup-exl3-flashnext.sh runs its model-free tool-call suites
-# against the INSTALLED artifact, which is the only way to verify what actually boots.
+# `tests` ships on purpose: its model-free tool-call suites are meant to run
+# against the INSTALLED artifact, not only from a source checkout.
 include = ["common*", "backends*", "endpoints*", "templates*", "sampler_overrides*", "tests*"]
 namespaces = true
 

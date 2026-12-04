@@ -84,7 +84,7 @@ def setup_app(host: Optional[str] = None, port: Optional[int] = None):
 
     # Include core API request paths
     app.include_router(CoreRouter)
-    # Live loop-pass control (P1 LOOPFIN): /admin/loop_count GET+POST,
+    # Live loop-pass control: /admin/loop_count GET+POST,
     # admin-key auth like the other admin routes
     app.include_router(LoopCountRouter)
 

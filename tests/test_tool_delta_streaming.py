@@ -223,7 +223,7 @@ if __name__ == "__main__":
 class PayloadIntegrityTests(unittest.IsolatedAsyncioTestCase):
     """What the client actually receives when an argument quotes the wire format.
 
-    The census shapes (research/litellm-tool-call-integrity F1): prose continuing
+    Two shapes: prose continuing
     after a literal parameter close tag, and an argument carrying a whole call of
     this same format. Both used to cost the caller the rest of the value and every
     later argument, with finish_reason=tool_calls reported as a success.

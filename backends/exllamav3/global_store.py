@@ -1,4 +1,4 @@
-"""GLOBAL CONTINUATION STORE for exllamav3 ngram drafting ().
+"""GLOBAL CONTINUATION STORE for exllamav3 ngram drafting.
 
 Replaces the session-local suffix-automaton proposer with a GLOBAL,
 deployment-wide continuation store: n-gram keys harvested from every
@@ -7,15 +7,9 @@ ladder lookup 16/8/4, longest key wins, top-1 continuation. Falls back
 to the stock session-local SAM matcher on a store miss (never worse
 than baseline).
 
-Evidence base:  (maps win at depth,
-self-heal under staleness, accelerate with density, inert under
-poisoning; recipe: ladder 16/8/4, min key, one tree shape).
-
 Config via env (all optional):
   GS_ENABLE=1  GS_MIN_KEY=4  GS_LADDER=16,8,4  GS_TOPK=1
   GS_STORE=/path/store.bin  GS_DUMP_SECS=300
-Author:. Reviewable in isolation;
-removal = delete import line.
 """
 import atexit
 import math
@@ -44,14 +38,13 @@ MIN_KEY = int(os.environ.get("GS_MIN_KEY", "4"))
 LADDER = tuple(int(x) for x in os.environ.get("GS_LADDER", "16,8,4").split(","))
 TOPK = int(os.environ.get("GS_TOPK", "1"))  # RESERVED: propose is always top-1 today
 _UNION_MODE = os.environ.get("GS_UNION", "off")
-_ACCEP = os.environ.get("GS_ACCEP", "0") == "1"  # engine acceptance telemetry (dev-engine)  # off | on | auto=per-job 50/50
+_ACCEP = os.environ.get("GS_ACCEP", "0") == "1"  # off | on | auto=per-job 50/50
 _UTOG = [0]
 
 def _union_for(jid):
-    # NOTE: must be called ONCE per hit - a multi-call site round-robin
-    # anti-locks the arms (regression : d_len_n=55, u_len_n=0 despite
-    # u_try=52 -> behaved as union-on). Single-draw wiring is a morning task;
-    # until then `auto` is honestly documented as on-equivalent.
+    # NOTE: must be called ONCE per hit - calling it from several places per
+    # hit anti-locks the arms, which then behaves as union-on. Until
+    # single-draw wiring lands, `auto` is on-equivalent.
     if _UNION_MODE == "on":
         return True
     if _UNION_MODE == "auto":
@@ -63,8 +56,8 @@ TREE_B = int(os.environ.get("GS_TREE_B", "8"))
 TREE_BETA = float(os.environ.get("GS_TREE_BETA", "-0.05"))
 STORE_PATH = os.environ.get("GS_STORE", "")
 DUMP_SECS = int(os.environ.get("GS_DUMP_SECS", "0"))  # 0 = only save at clean exit
-ENGINE_TREE_T = int(os.environ.get("GS_ENGINE_T", "0"))  # 0 = flat chain (default, production-inert); >0 = engine tree budget
-MAX_KEYS = int(os.environ.get("GS_MAX_KEYS", "1000000"))  # store SIZE is the first-order monotone lever (); dump waits scale with BATCH not total — proven 41ms worst/41ms worst wait at 3M entries
+ENGINE_TREE_T = int(os.environ.get("GS_ENGINE_T", "0"))  # 0 = flat chain (default); >0 = engine tree budget
+MAX_KEYS = int(os.environ.get("GS_MAX_KEYS", "1000000"))  # dump waits scale with the batch written, not with the total key count
 
 _lad = {L: {} for L in LADDER}          # L -> {key_tuple: Counter(continuation)}
 _wm = {}                               # job id -> ingested length (watermark)
@@ -194,8 +187,8 @@ def propose_tree(seq, draft_length, budget=15):
     """Tree proposal: top-B chains from the deepest ladder hit, deduplicated
     into DFS pre-order nodes. Returns None or dict(nodes=[tok...], parent=[i...],
     depth=[i...], columns=[(start,end)...] per-parent-col) with len(nodes)<=budget.
-    budget=1 -> EXACTLY the single chain propose() returns (identity law).
-    Pure data: engine wiring lands in milestone M2."""
+    budget=1 -> EXACTLY the single chain propose() returns.
+    Pure data."""
     if budget < 1:
         return None
     chains = _propose_chains(seq, draft_length, budget if budget > 1 else 1)
@@ -251,7 +244,7 @@ def propose_tree(seq, draft_length, budget=15):
 
 def _propose_chains(seq, draft_length, k):
     """Up to k distinct continuation chains for the deepest ladder hit,
-    frequency-ordered (keep-all-branches law: no scoring until verify)."""
+    frequency-ordered: no scoring until verify."""
     for L in LADDER:
         if L < MIN_KEY or len(seq) < L:
             continue
@@ -342,8 +335,7 @@ def _dump():
             # count-aging: snapshot-only decay (live store pays zero
             # during the session; decay lands at restart when the halved file
             # loads back). Singleton drop-out (1//2 -> 0) IS the forgetting.
-            # Emits its own line: a fallback that stays silent is a bug twin
-            # (law: explicit fallback metrics).
+            # Emits its own line: a fallback that stays silent is a bug twin.
             _n = 0
             for _lvl in snap["lad"].values():
                 for _k in list(_lvl):
@@ -506,10 +498,10 @@ def install():
         return orig(self, draft_length)   # stock session-local fallback
 
     _job.Job.get_ngram_draft = patched
-    # (_GS_HYB_V21): hybrid-store v2.1. The boot MEASURED two v2
-    # defects: (a) stats printed every 20 calls -> log flood at system call-rate;
-    # (b) first-call ingest ran an O(tail) python loop under the global lock on
-    # 10k+ prompts -> decode stalls -> timeouts. v2.1: ingest BOUNDED per call to
+    # (_GS_HYB_V21): hybrid-store v2.1 fixes two v2 defects: (a) stats printed
+    # every 20 calls -> log flood at high call-rate; (b) first-call ingest ran an
+    # O(tail) python loop under the global lock on long prompts -> decode stalls
+    # -> timeouts. v2.1: ingest BOUNDED per call to
     # GS_HYB_INGEST_CAP (default 512) tail tokens; propose ONLY on DRY steps (wet
     # suffix match costs zero); shadow counts hyb_dry/hyb_dryhit = the replay-
     # from-store evidence; printer time+change gated. Modes GS_HYB=0|shadow|1
@@ -592,15 +584,10 @@ def install():
 
     _WATCH_SECS = float(os.environ.get("GS_WATCH_SECS", "300"))
     def _watchdog():
-        # v2.1 : the old check fired ONCE at import+120s and
-        # counted ONLY the ngram path. Production boots and first big-prompt traffic
-        # land past 120s, so EVERY healthy MTP boot was branded "INERT" before
-        # the store could possibly have been touched - a false verdict that made
-        # the the global store look dead while it was never actually measured. Proved
-        # live : INERT printed while the hybrid hook had served
-        # 9000+ calls. No timed verdict now: silent while every lane's counter
-        # is zero (idle boot is not inert), one live line per window in which
-        # EITHER lane (ngram calls or hyb_calls) moved.
+        # The check counts BOTH paths (ngram calls and hyb_calls) and prints one
+        # live line per window in which either moved. A total of zero stays
+        # silent: an idle boot is not an inert one, so no verdict is printed on
+        # a timer.
         _last = 0
         while True:
             time.sleep(_WATCH_SECS)

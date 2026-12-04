@@ -6,9 +6,8 @@ inside a tool-call payload, never contains raw call markup.
 WHY these cases exist: the parser used to take the FIRST close tag of every block,
 so an argument value that had to carry literal markup ended there and the tail of
 the value plus every later parameter vanished silently. The shapes below are the
-ones counted in Launchers/research/litellm-tool-call-integrity (F1) and the ones
-this station's own agents hit daily (writing a file, a shell command or a prompt
-that quotes this wire format).
+ones that come up most in practice: writing a file, a shell command or a prompt
+that quotes this wire format.
 """
 
 import json
@@ -54,7 +53,7 @@ def parsed(text):
 
 class MarkupInsideAValueTests(unittest.TestCase):
     def test_close_tag_inside_a_value_keeps_the_tail_and_the_next_argument(self):
-        # the census shape: prose continues after a literal parameter close
+        # the shape under test: prose continues after a literal parameter close
         text = call("write_file", [("content", "A " + param_close() + " B"), ("purpose", "why")])
         self.assertEqual(parsed(text), [("write_file", {"content": "A " + param_close() + " B",
                                                         "purpose": "why"})])

@@ -1,17 +1,15 @@
 """
-server-side conversation parking .
+server-side conversation parking.
 
 POST /v1/park holds a conversation (messages + the partial assistant text the
-client saw) under a park_id and the job slot is already free (the client
+client saw) under a park_id while the job slot is already free (the client
 disconnected). POST /v1/park/resume re-renders the conversation, appends the
 partial text and runs it through the normal completion pipeline, so the engine
-restores the prefix from the paged cache — measured at
-3.7-5.5x vs cold and 98% prefix reuse .
+restores the prefix from the paged cache instead of re-prefilling it.
 
-v1 boundaries (honest): parks live in process memory (lost on restart), LRU-capped,
-and parked pages are NOT pinned against cache eviction — pinning needs engine hooks
-(v2). Clients may of course still keep their own text; the handle just lets fleets
-park without resending.
+Boundaries: parks live in process memory (lost on restart), are LRU-capped,
+and parked pages are not pinned against cache eviction — pinning needs
+engine hooks.
 """
 
 import asyncio

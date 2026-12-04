@@ -88,12 +88,10 @@ def payload(result: subprocess.CompletedProcess) -> str:
 
 
 def test_get_model_list_survives_an_unlinked_cwd():
-    """The production failure: resolving the draft directory with no cwd.
+    """Resolving the draft directory with no cwd must succeed.
 
-    Before the anchor, `pathlib.Path("models").resolve()` called `getcwd()` here
-    and `GET /v1/models` answered 500. Afterwards a relative draft directory
-    means the application tree, so the request still answers and advertises the
-    model directories it was pointed at.
+    A relative draft directory means the application tree, so the request
+    answers and advertises the model directories it was pointed at.
     """
 
     with tempfile.TemporaryDirectory() as tmp:

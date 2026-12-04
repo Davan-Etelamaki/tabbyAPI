@@ -8,7 +8,7 @@ ChatCompletionRequest and run through the
 existing chat-completion path, so sampling, caching, tools-free templating and
 disconnect handling behave identically to /v1/chat/completions.
 
-v1 limitations (documented, honest): text content only. tools/tool_use/
+v1 limitations: text content only. tools/tool_use/
 tool_result blocks, images and previous_response_id are rejected with 400.
 """
 
