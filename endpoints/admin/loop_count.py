@@ -45,29 +45,26 @@ class LoopCountResponse(BaseModel):
 
 
 def _loop_target(loaded):
-    """Unwrap the backend model to the engine object carrying set_loop_passes.
-    container.model is the backend ExLlamaModel wrapper; set_loop_passes lives on
-    the architecture model nested under it (wrapper .model -> engine Model ->
-    generator/chain -> arch). A flat getattr on the wrapper always misses, which is
-    what made a fully-looped boot report 'not a loop-enabled boot'. BFS over the
-    known holder attributes, identity-guarded, depth-bounded."""
+    """Locate the engine object carrying set_loop_passes by a breadth-first
+    walk of instance attributes (vars()), depth-bounded and identity-guarded,
+    so the search does not depend on the wrapper's attribute names."""
     seen = set()
     stack = [(loaded, 0)]
     while stack:
         obj, depth = stack.pop()
-        if obj is None or id(obj) in seen or depth > 4:
+        if obj is None or id(obj) in seen or depth > 3:
             continue
         seen.add(id(obj))
-        fn = getattr(type(obj), "set_loop_passes", None)
-        if callable(fn):
+        if callable(getattr(type(obj), "set_loop_passes", None)):
             return obj
-        for attr in ("model", "model_impl", "transformer", "generator"):
-            try:
-                nxt = getattr(obj, attr, None)
-            except Exception:
-                nxt = None
-            if nxt is not None:
-                stack.append((nxt, depth + 1))
+        try:
+            vals = list(vars(obj).values())
+        except TypeError:
+            vals = []
+        for v in vals:
+            if isinstance(v, (str, int, float, bool, bytes, bytearray)):
+                continue
+            stack.append((v, depth + 1))
     return None
 
 
