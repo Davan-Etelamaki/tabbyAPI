@@ -44,6 +44,33 @@ class LoopCountResponse(BaseModel):
     detail: Optional[str] = None
 
 
+def _loop_target(loaded):
+    """Unwrap the backend model to the engine object carrying set_loop_passes.
+    container.model is the backend ExLlamaModel wrapper; set_loop_passes lives on
+    the architecture model nested under it (wrapper .model -> engine Model ->
+    generator/chain -> arch). A flat getattr on the wrapper always misses, which is
+    what made a fully-looped boot report 'not a loop-enabled boot'. BFS over the
+    known holder attributes, identity-guarded, depth-bounded."""
+    seen = set()
+    stack = [(loaded, 0)]
+    while stack:
+        obj, depth = stack.pop()
+        if obj is None or id(obj) in seen or depth > 4:
+            continue
+        seen.add(id(obj))
+        fn = getattr(type(obj), "set_loop_passes", None)
+        if callable(fn):
+            return obj
+        for attr in ("model", "model_impl", "transformer", "generator"):
+            try:
+                nxt = getattr(obj, attr, None)
+            except Exception:
+                nxt = None
+            if nxt is not None:
+                stack.append((nxt, depth + 1))
+    return None
+
+
 def _loop_state(loaded_model, changed: Optional[bool] = None) -> LoopCountResponse:
     """Snapshot the loop control state off the live engine model object."""
     config = getattr(loaded_model, "config", None)
@@ -77,7 +104,15 @@ async def get_loop_count():
             "No model is loaded.", exc_info=False
         ).error.message
         raise HTTPException(409, error_message)
-    return _loop_state(container.model)
+    target = _loop_target(container.model)
+    if target is None:
+        error_message = handle_request_error(
+            "Loaded model does not support live loop-pass control "
+            "(needs a loop-enabled boot on an engine carrying set_loop_passes).",
+            exc_info=False,
+        ).error.message
+        raise HTTPException(409, error_message)
+    return _loop_state(target)
 
 
 @router.post(
@@ -93,8 +128,8 @@ async def set_loop_count(request: LoopCountRequest):
             "No model is loaded.", exc_info=False
         ).error.message
         raise HTTPException(409, error_message)
-    loaded = container.model
-    if getattr(loaded, "set_loop_passes", None) is None:
+    loaded = _loop_target(container.model)
+    if loaded is None:
         error_message = handle_request_error(
             "Loaded model does not support live loop-pass control "
             "(needs a loop-enabled boot on an engine carrying set_loop_passes).",
