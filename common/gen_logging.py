@@ -168,6 +168,7 @@ def log_metrics(
     sections.append(", ".join(timing))
 
     # Speculative decoding
+    depth_text = None
     if "draft_accept" in metrics:
         accept = metrics.get("draft_accept", 0)
         reject = metrics.get("draft_reject", 0)
@@ -176,10 +177,8 @@ def log_metrics(
         sections.append(f"draft {accept}/{total_draft} accepted ({accept_rate:.0f}%)")
         dd = metrics.get("draft_depth")
         if dd and dd.get("s"):
-            sections.append(
-                "depth[s={},p={},a={}]".format(
-                    dd["s"], ",".join(map(str, dd["p"])), ",".join(map(str, dd["a"]))
-                )
+            depth_text = "depth[s={},p={},a={}]".format(
+                dd["s"], ",".join(map(str, dd["p"])), ",".join(map(str, dd["a"]))
             )
 
     finish = _describe_finish(metrics)
@@ -189,6 +188,9 @@ def log_metrics(
     message = f"{label}: " + " · ".join(sections)
     if context_len and context_len > max_seq_len:
         message += " (context truncated)"
+
+    if depth_text:
+        xlogger.debug(f"{label}: {depth_text}")
 
     xlogger.info(
         message,

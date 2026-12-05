@@ -44,14 +44,15 @@ _ACCEP = os.environ.get("GS_ACCEP", "0") == "1"  # off | on | auto=per-job 50/50
 _UTOG = [0]
 
 def _union_for(jid):
-    # NOTE: must be called ONCE per hit - calling it from several places per
-    # hit anti-locks the arms, which then behaves as union-on. Until
-    # single-draw wiring lands, `auto` is on-equivalent.
+    # NOTE: draw this exactly ONCE per hit - a second draw inside the same hit
+    # anti-locks the alternating arms, after which the toggle behaves as
+    # union-on instead of alternating. `auto` relies on this single call site.
     if _UNION_MODE == "on":
         return True
     if _UNION_MODE == "auto":
         _UTOG[0] += 1
-        return _UTOG[0] % 2 == 0   # round-robin per hit; U captured once upstream
+        return _UTOG[0] % 2 == 0   # round-robin across hits; the union tree is
+                                   # fetched once before the ladder loop runs
     return False
 MODE = os.environ.get("GS_MODE", "top1")        # top1 | ev | tree
 TREE_B = int(os.environ.get("GS_TREE_B", "8"))
@@ -72,8 +73,8 @@ def _ingest(seq, spec=frozenset(), jid=None, base=0, n_total=None):
     watermark. Idempotent; stream growth is monotone (append-only jobs).
     jid MUST be a stable per-job key (id(job), not id(seq)) — the caller
     rebuilds seq every step; keying on the fresh list re-ingested the whole
-    context per token and pinned the decode thread (production incident,
-    sub-tok/s). n < w means the id was recycled by a new job: start over.
+    context per token and pinned the decode thread.
+    n < w means the id was recycled by a new job: start over.
     base/n_total: seq may be a TAIL slice starting at global index base;
     n_total is the global length. Callers must pass base <= lo - LADDER[0]
     so every needed key/window lies inside the slice."""
@@ -111,18 +112,18 @@ def _ingest(seq, spec=frozenset(), jid=None, base=0, n_total=None):
             e = d.setdefault(k, Counter())
             e[cont] += 1
             if len(e) > ENTRY_CAP * 2:
-                # WEAK-SPOT FENCE : hot keys grew
-                # unbounded fanout; tree_spine walks entry.items on every
-                # hit (GS_MODE=tree production) - measured 2.8 ms @1024 and rising
-                # with uptime. Prune at 2x cap to top-ENTRY_CAP by count:
-                # spine hard-bounds (~176 us @64); ev_chain uses top-8 (safe).
+                # Fan-out guard: hot keys grew their continuation
+                # fan-out without bound, and tree_spine walks every entry on
+                # every hit (GS_MODE=tree) - spine time climbed with fan-out,
+                # not just uptime. Prune at 2x cap to the top-ENTRY_CAP by
+                # count; spine cost then stays bounded (ev_chain uses top-8).
                 d[k] = Counter(e.most_common(ENTRY_CAP))
     _wm[jid] = n
     if len(_wm) > 10_000:
-        # (bound unbounded space): watermarks key per
-        # job and jobs END - today's audit found init-only, zero eviction
-        # (~14 MB/day class). Prune oldest half by insertion order; a re-
-        # appearing old job re-ingests harmlessly (counts are statistical).
+        # Watermarks key per job and jobs end; without pruning this map
+        # only grew (init-time entries were never evicted). Prune the oldest
+        # half by insertion order; a reappearance of an old job id re-ingests
+        # harmlessly (counts are statistical).
         for _wj in list(_wm)[:5_000]:
             _wm.pop(_wj, None)
 
@@ -157,8 +158,8 @@ def _ev_chain(entry, draft_length):
     return list(best) if best else None
 
 def _tree_spine(entry, draft_length):
-    """Top-B tree (Lemma-1: score = log(count) + beta*depth, beta<=0 =>
-    global top-B is prefix-closed optimal) reduced to its best single
+    """Top-B tree (score = log(count) + beta*depth; with beta<=0 the
+    global top-B set is prefix-closed) reduced to its best single
     chain: the spine the engine can verify as one flat draft row.
     Deterministic; ties prefer shorter prefixes."""
     B = max(1, TREE_B)
@@ -168,13 +169,13 @@ def _tree_spine(entry, draft_length):
         for d in range(1, min(len(cont), draft_length) + 1):
             p = cont[:d]
             nodes[p] = nodes.get(p, 0) + cnt
-    # str(p) tie-break — raw-key compare could mix int/tuple on
-    # pruned-Counter paths ; string
+    # str(p) tie-break — raw-key compare could mix int/tuple across
+    # pruned-Counter paths. The string
     # compare is total, deterministic, and keeps shorter-prefix priority.
-    # bounded top-B heap. Identical selection to sorted(key)[:B]
-    # via the same total order (score desc, str tiebreak); cost O(N log N)
-    # -> O(N log B). Decomposition bench : sort was 453us of the
-    # 1999us uncapped spine; heap measured 80us on the same 8192-node set.
+    # Space-bounded top-B heap: identical selection to sorted(key.items())[:B]
+    # via the same total order (score desc, str tiebreak); selection cost
+    # O(N log N) -> O(N log B), which at wide entry counts dominated
+    # the spine's own work.
     _key = lambda p: (math.log(nodes[p]) + beta * len(p), str(p))
     top = set(heapq.nlargest(B, nodes, key=_key))
     spine = []
@@ -293,14 +294,14 @@ def _dump():
         return
     try:
         tmp = STORE_PATH + ".tmp"
-        # Chunked dump (production incident): snapshotting
-        # the WHOLE store under one lock hold stalled decode for minutes as
-        # the store grew. One level per lock acquisition, released between
-        # levels, so the worst decode stall is ONE level copy (~100 ms at
-        # cap). Pickling stays outside every lock hold; a counter mutated
-        # mid-pickle simply fails THIS cycle (caught), never the thread.
-        # heartbeat guard (monitor:CM-19): an unchanged store dumped on a cadence
-        # is a heartbeat, not information. Fingerprint = counters + per-level key
+        # Chunked dump: snapshotting the WHOLE store under one lock hold
+        # stalled decode for minutes as the store grew. One level per lock
+        # acquisition, released between levels, so the worst decode stall is
+        # one level copy. Pickling stays outside every lock hold; a counter
+        # mutated mid-pickle simply fails this cycle (caught), never the
+        # thread.
+        # Heartbeat guard: an unchanged store dumped on a cadence is a
+        # heartbeat, not information. Fingerprint = counters + per-level key
         # totals; O(1)-ish, taken outside any long hold.
         fp = (tuple(sorted(_calls.items())),
               tuple(sorted((L, len(_lad[L])) for L in _lad)))
@@ -327,17 +328,17 @@ def _dump():
                             lvl[k] = dict(c)
                 time.sleep(0.001)              # between batches: decode wins
         # Thread-only dump. NO FORK: os.fork of a CUDA-initialized process
-        # with 241 GB virtual address space stalls the parent (and corrupts the
-        # child) — that is what wedged production a second time. Pickling this
-        # private `snap` copy on the dumper thread measured <=78 ms worst-case
-        # heartbeat gap at 2x the store size; the GIL is released on GPU waits,
-        # so decode keeps running. The old wedge was holding _lock across the
-        # whole-store copy, which this batched loop already removed.
+        # stalls the parent (and can corrupt the child). Pickling this
+        # private `snap` copy on the dumper thread keeps the worst-case
+        # heartbeat gap bounded; the GIL is released on GPU waits, so decode
+        # keeps running. The batched loop above already bounds worst-case
+        # lock stalls from whole-store copies.
         if _stale:
             # count-aging: snapshot-only decay (live store pays zero
             # during the session; decay lands at restart when the halved file
             # loads back). Singleton drop-out (1//2 -> 0) IS the forgetting.
-            # Emits its own line: a fallback that stays silent is a bug twin.
+            # Emits its own log line when it fires: a silent decay would be
+            # invisible in the field.
             _n = 0
             for _lvl in snap["lad"].values():
                 for _k in list(_lvl):
@@ -386,8 +387,6 @@ def install():
     orig = _job.Job.get_ngram_draft
 
     def patched(self, draft_length):
-        if sum(_calls.values()) and sum(_calls.values()) % 20 == 0:
-            _ui(f"[GS] stats {_calls}")
         _calls["calls"] += 1
         if _ACCEP:
             try:
@@ -467,12 +466,12 @@ def install():
             if cand:
                 _HITFLAG[0] = 1
                 row = torch.tensor([cand], dtype=t.dtype, device=t.device)
-                U = _union_for(jid)   # ONE draw per hit: calling the toggle
-                _k = ("u" if U else "d") + "_len"   # twice per hit anti-locked
-                _calls[_k + "_n"] += 1   # length counted at the RETURN point
+                U = _union_for(jid)   # drawn exactly once per hit: a second
+                _k = ("u" if U else "d") + "_len"   # draw inside the same hit
+                _calls[_k + "_n"] += 1   # would anti-lock the alternation
                 if U and len(cand) < draft_length:
                     _calls["u_try"] += 1
-                    # L125: union not dispatch. Store hit but a shorter chain
+                    # Complement, not dispatch: store hit but a shorter chain
                     # than the window allows: ask the STOCK session-local
                     # drafter and take the LONGER chain (ties stay with the
                     # store - it has cross-request evidence). Both are greedy
@@ -500,13 +499,13 @@ def install():
         return orig(self, draft_length)   # stock session-local fallback
 
     _job.Job.get_ngram_draft = patched
-    # (_GS_HYB_V21): hybrid-store v2.1 fixes two v2 defects: (a) stats printed
-    # every 20 calls -> log flood at high call-rate; (b) first-call ingest ran an
-    # O(tail) python loop under the global lock on long prompts -> decode stalls
-    # -> timeouts. v2.1: ingest BOUNDED per call to
-    # GS_HYB_INGEST_CAP (default 512) tail tokens; propose ONLY on DRY steps (wet
+    # (_GS_HYB_V21): hybrid-store v2.1. Ingest is BOUNDED per call to
+    # GS_HYB_INGEST_CAP (default 512) tail tokens - an unbounded ingest loop
+    # under the lock stalls decode on long prompts. Proposals run ONLY on DRY
+    # steps (wet
     # suffix match costs zero); shadow counts hyb_dry/hyb_dryhit = the replay-
-    # from-store evidence; printer time+change gated. Modes GS_HYB=0|shadow|1
+    # from-store evidence; the stats printer is time+change gated to avoid log
+    # floods at high call rates. Modes GS_HYB=0|shadow|1
     # unchanged; stock suffix match still runs FIRST and wins unless overridden.
     _HYBM = os.environ.get("GS_HYB", "0")
     if _HYBM != "0" and hasattr(_job.Job, "get_hybrid_draft"):
@@ -611,10 +610,10 @@ def install():
 _MTP_UNION = os.environ.get("GS_MTP_UNION", "on")
 
 def _mtp_union_wanted():
-    # policy : a layer that cuts less load than it adds is a tax.
+    # Policy: a layer that cuts less load than it adds is a tax.
     # The bridge can only win rows in an MTP boot; in an ngram boot the row IS
-    # the ngram chain, so consultation never yields a longer chain - measured
-    # v1: m_try=10,115, m_win=0. Gate to mtp boots (launcher sets GS_MTP_RIDE).
+    # the ngram chain, so consultation never yields a longer chain. Gate to
+    # MTP boots (the launcher sets GS_MTP_RIDE).
     return _MTP_UNION == "on" and os.environ.get("GS_MTP_RIDE", "0") == "1"
 
 def _mtp_union_install():
@@ -640,8 +639,8 @@ def _mtp_union_install():
                     _calls["m_try"] += 1
                     if globals().get("_CONCAT", False):
                         # concat: MTP head PREFIX + store TAIL past w, to engine cap.
-                        # Engine-side tree verify keeps output correct; tail only must beat
-                        # its slot cost (~0.35 ms vs 17.8 ms step) - measured pricing. globals
+                        # Engine-side tree verify keeps output correct; a tail slot is
+                        # cheap against the draft length it buys. globals
                         # lookup: bridge body is exec'd into test namespaces lacking the
                         # module global; a bare name there = swallowed NameError = silent passthrough.
                         _cap = max(w, int(getattr(self.generator, "max_draft_tokens", w)))
