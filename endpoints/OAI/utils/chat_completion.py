@@ -184,8 +184,8 @@ def _compose_response(
     for generation in generations:
         tool_calls = generation.get("tool_calls") or None
         content = generation.get("content")
-        # `or None` re-collapsed the empty string the collector
-        # returns back into null; both sites must agree (content stays "").
+        # Do not let `or None` re-collapse the empty string the collector
+        # returns into null; both sites must agree (content stays "").
         if content is None and tool_calls is None:
             content = ""
 

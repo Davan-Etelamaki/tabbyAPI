@@ -215,7 +215,6 @@ def propose_tree(seq, draft_length, budget=15):
             if "_i" not in nxt:
                 nxt["_i"] = pidx
             cur = nxt
-    # rebuild with explicit index bookkeeping (clearer than the above sketch)
     nodes, parent, depth = [], [], []
     root_map = {}
     for chain in chains:
@@ -586,13 +585,12 @@ def install():
     _ui("[GS] v3 code loaded")
     _ui(f"[GS] global store installed (ladder {LADDER}, min_key {MIN_KEY}, "
           f"topk {TOPK}, dump {DUMP_SECS}s -> {STORE_PATH or 'off'})")
-# ==== MTP-union v2: MTP x FULL ngram union ============
-# In draft_mode=mtp the engine bypasses get_ngram_draft, so GS was idle.
-# v2: consult the PATCHED get_ngram_draft (store x context chains, the full
-# ngram union with ladder + arbitration) on every MTP row; if its chain
-# covers the window it takes the row (same length => same verify geometry).
-# Verify accepts true prefixes only, so a wrong pick wastes rows, never text.
-# Kill switch: GS_MTP_UNION=off. Counters: m_try consulted, m_win union row.
+# ==== MTP-union: MTP x FULL ngram union ====
+# draft_mode=mtp bypasses get_ngram_draft, so consult the patched one (store x
+# context chains, the full ngram union with ladder + arbitration) on every MTP
+# row; if its chain covers the window it takes the row (same length => same
+# verify geometry). Verify accepts true prefixes only: a wrong pick wastes
+# rows, never text. Kill switch GS_MTP_UNION=off; counters m_try/m_win.
 _MTP_UNION = os.environ.get("GS_MTP_UNION", "on")
 
 def _mtp_union_wanted():

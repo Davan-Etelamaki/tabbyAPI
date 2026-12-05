@@ -51,31 +51,24 @@ _PARAM_OPEN_SCAN = re.compile("<" + "parameter=([^>" + chr(92) + "s]+)[^>]*>")
 
 
 # ─── Boundary scan ─────────────────────────────────────────────
-# WHY: this parser matched each block with a non-greedy regex and took the FIRST
-# close tag. An argument value that has to carry literal call markup - the shape
-# every coding agent produces when it writes a file, a shell command or a prompt
-# that quotes this wire format - therefore ended the value early, and the tail of
-# that value plus every LATER parameter vanished with no error anywhere:
-# finish_reason=tool_calls, a success result, a silently truncated payload.
+# WHY: first-close-tag matching truncates argument values that carry literal
+# call markup (the shape coding agents produce), silently losing the tail and
+# later parameters behind a success-shaped tool_calls result.
 # The shapes this rule covers are in tests/test_toolcall_boundary_scan.py. No
 # instruction in the chat template prevents the corruption, because the cut
 # happens here, after generation has already ended.
 #
 # RULE: a close tag ends a parameter value only when what follows it, after
 # whitespace, is something this format allows in that position; anything else is
-# literal value content and the scan moves past it. Same-kind open tags balance,
-# so a value may carry a whole echoed call of this format. The call and function
-# levels have no continuation table to consult (their body is markup, not free
-# text) and are read by balance alone. No request schema is needed - the dialect's
-# own grammar decides the boundary - which is what keeps every existing call site
-# (tools.parse_toolcalls, the #462 delta streamer's cross-checks) working
-# unchanged, and what the delta streamer calls into as well: one rule, both paths.
+# literal value content. Same-kind open tags balance, so a value may carry a
+# whole echoed call. The call and function levels have no continuation table
+# (their body is markup, not free text) and are read by balance alone. The
+# dialect's own grammar decides the boundary; the delta streamer shares it.
 
 # What may follow a parameter close tag and still be a boundary: another parameter
 # of the same call, the end of the call (the function close, or the wrapper close
 # that TagStreamParser keeps in the tool channel), or the parameter close of an
-# OUTER block - the shape where a value quotes a whole call. Anything else is
-# prose, so the tag is literal value content.
+# OUTER block - the shape where a value quotes a whole call.
 _AFTER_PARAM_CLOSE = (PARAM_CLOSE, FUNC_CLOSE, PARAM_OPEN, CALL_CLOSE)
 
 
