@@ -13,8 +13,10 @@ Config via env (all optional):
 """
 import atexit
 import math
+import mmap
 import os
 import pickle
+import struct
 import threading
 import heapq
 import time
@@ -58,12 +60,163 @@ STORE_PATH = os.environ.get("GS_STORE", "")
 DUMP_SECS = int(os.environ.get("GS_DUMP_SECS", "0"))  # 0 = only save at clean exit
 ENGINE_TREE_T = int(os.environ.get("GS_ENGINE_T", "0"))  # 0 = flat chain (default); >0 = engine tree budget
 MAX_KEYS = int(os.environ.get("GS_MAX_KEYS", "1000000"))  # dump waits scale with the batch written, not with the total key count
+MMAP_MODE = os.environ.get("GS_MMAP", "0") == "1"
+MMAP_CAP = int(os.environ.get("GS_MMAP_CAP", "0"))
 
 _lad = {L: {} for L in LADDER}          # L -> {key_tuple: Counter(continuation)}
 _wm = {}                               # job id -> ingested length (watermark)
 _lock = threading.Lock()
 _calls = Counter()
 _HITFLAG = [0]                     # observability: hit/miss/fallback
+
+# Open-addressed fixed-capacity mmap table (record: key u64, next_tok u32, count u16, age u16).
+_MMAP_MAGIC = b"GSMMAP01"
+_MMAP_HDR = struct.Struct("<8sQII40x")
+_MMAP_REC = struct.Struct("<QIHH")
+_MMAP_MAX_PROBE = 32
+_mmap_fh = None
+_mmap_buf = None
+_mmap_cap = 0
+
+def _mmap_target_path():
+    if not STORE_PATH:
+        return ""
+    return STORE_PATH if STORE_PATH.endswith(".mmap") else STORE_PATH + ".mmap"
+
+def _mmap_hash(L, toks):
+    h = (0xcbf29ce484222325 ^ (L & 0xFFFFFFFFFFFFFFFF))
+    h = (h * 0x100000001b3) & 0xFFFFFFFFFFFFFFFF
+    for t in toks:
+        h ^= (int(t) + 0x9e3779b97f4a7c15) & 0xFFFFFFFFFFFFFFFF
+        h = (h * 0x100000001b3) & 0xFFFFFFFFFFFFFFFF
+    h ^= h >> 30
+    h = (h * 0xbf58476d1ce4e5b9) & 0xFFFFFFFFFFFFFFFF
+    h ^= h >> 27
+    h = (h * 0x94d049bb133111eb) & 0xFFFFFFFFFFFFFFFF
+    h ^= h >> 31
+    return h if h != 0 else 1
+
+def _mmap_now_age():
+    return (int(time.time()) // 3600) & 0xFFFF
+
+def _mmap_age_limit_hours():
+    return max(1, AGE_SECS // 3600) if AGE_SECS > 0 else 0
+
+def _mmap_ensure():
+    global _mmap_fh, _mmap_buf, _mmap_cap
+    if _mmap_buf is not None:
+        return _mmap_buf
+    req_cap = MMAP_CAP if MMAP_CAP > 0 else max(1024, MAX_KEYS)
+    cap = 1 << (req_cap - 1).bit_length()
+    hdr_sz = _MMAP_HDR.size
+    rec_sz = _MMAP_REC.size
+    mpath = _mmap_target_path()
+    if not mpath:
+        total = hdr_sz + cap * rec_sz
+        buf = mmap.mmap(-1, total)
+        _MMAP_HDR.pack_into(buf, 0, _MMAP_MAGIC, cap, rec_sz, 0)
+        _mmap_buf, _mmap_cap = buf, cap
+        return buf
+    d = os.path.dirname(mpath)
+    if d:
+        os.makedirs(d, exist_ok=True)
+    existed = os.path.exists(mpath)
+    fh = open(mpath, "r+b" if existed else "w+b")
+    sz = os.fstat(fh.fileno()).st_size
+    valid = False
+    if existed and sz >= hdr_sz:
+        fh.seek(0)
+        magic, fcap, frec_sz, _ = _MMAP_HDR.unpack(fh.read(hdr_sz))
+        if (magic == _MMAP_MAGIC and frec_sz == rec_sz and fcap >= 1024
+                and (fcap & (fcap - 1)) == 0 and sz == hdr_sz + fcap * rec_sz
+                and (MMAP_CAP <= 0 or fcap == cap)):
+            cap = fcap
+            valid = True
+    total = hdr_sz + cap * rec_sz
+    if not valid:
+        fh.truncate(0)
+        fh.truncate(total)
+        fh.flush()
+    buf = mmap.mmap(fh.fileno(), total)
+    if not valid:
+        _MMAP_HDR.pack_into(buf, 0, _MMAP_MAGIC, cap, rec_sz, 0)
+    _mmap_fh, _mmap_buf, _mmap_cap = fh, buf, cap
+    return buf
+
+def _mmap_put(key, tok):
+    if tok < 0 or tok > 0xFFFFFFFF:
+        return
+    buf = _mmap_ensure()
+    mask = _mmap_cap - 1
+    hdr_sz = _MMAP_HDR.size
+    rec_sz = _MMAP_REC.size
+    now = _mmap_now_age()
+    lim = _mmap_age_limit_hours()
+    idx = key & mask
+    victim_off = None
+    victim_score = None
+    for step in range(_MMAP_MAX_PROBE):
+        off = hdr_sz + ((idx + step) & mask) * rec_sz
+        sk, st, sc, sa = _MMAP_REC.unpack_from(buf, off)
+        if sk == 0:
+            _MMAP_REC.pack_into(buf, off, key, tok, 1, now)
+            return
+        if sk == key:
+            if lim > 0 and ((now - sa) & 0xFFFF) > lim:
+                sc //= 2
+            if st == tok:
+                _MMAP_REC.pack_into(buf, off, key, tok, min(65535, sc + 1), now)
+            elif sc <= 1:
+                _MMAP_REC.pack_into(buf, off, key, tok, 1, now)
+            else:
+                _MMAP_REC.pack_into(buf, off, key, st, sc - 1, sa)
+            return
+        expired = lim > 0 and ((now - sa) & 0xFFFF) > lim
+        score = (0 if expired else 1, sc, -((now - sa) & 0xFFFF))
+        if victim_score is None or score < victim_score:
+            victim_score = score
+            victim_off = off
+    if victim_off is not None:
+        _MMAP_REC.pack_into(buf, victim_off, key, tok, 1, now)
+
+def _mmap_get(key):
+    buf = _mmap_ensure()
+    mask = _mmap_cap - 1
+    hdr_sz = _MMAP_HDR.size
+    rec_sz = _MMAP_REC.size
+    now = _mmap_now_age()
+    lim = _mmap_age_limit_hours()
+    idx = key & mask
+    for step in range(_MMAP_MAX_PROBE):
+        off = hdr_sz + ((idx + step) & mask) * rec_sz
+        sk, st, sc, sa = _MMAP_REC.unpack_from(buf, off)
+        if sk == 0:
+            return None, 0
+        if sk == key:
+            if lim > 0 and ((now - sa) & 0xFFFF) > lim and sc <= 1:
+                return None, 0
+            return st, sc
+    return None, 0
+
+def _mmap_chain(seq, draft_length):
+    buf = list(seq[-LADDER[0]:])
+    out = []
+    for _ in range(draft_length):
+        hit_tok = None
+        for L in LADDER:
+            if L < MIN_KEY or len(buf) < L:
+                continue
+            tok, cnt = _mmap_get(_mmap_hash(L, buf[-L:]))
+            if tok is not None:
+                if EV and not out and cnt < GATE_MIN:
+                    continue
+                hit_tok = tok
+                break
+        if hit_tok is None:
+            break
+        out.append(hit_tok)
+        buf.append(hit_tok)
+    return out if len(out) >= MIN_KEY else None
 
 def _ingest(seq, spec=frozenset(), jid=None, base=0, n_total=None):
     """Append-only causal ingest of a job's current token stream from its
@@ -82,6 +235,27 @@ def _ingest(seq, spec=frozenset(), jid=None, base=0, n_total=None):
     if n < w:
         w = 0
     if n == w:
+        return
+    if MMAP_MODE:
+        lo = max(1, w)
+        if base:
+            lo = max(lo, base + LADDER[0])
+        for i in range(lo, n):
+            jl = i - base
+            tok = int(seq[jl])
+            if spec and tok in spec:
+                continue
+            for L in LADDER:
+                if i < L:
+                    continue
+                key_toks = seq[jl - L:jl]
+                if spec and spec.intersection(key_toks):
+                    continue
+                _mmap_put(_mmap_hash(L, key_toks), tok)
+        _wm[jid] = n
+        if len(_wm) > 10_000:
+            for _wj in list(_wm)[:5_000]:
+                _wm.pop(_wj, None)
         return
     lo = max(1, w - LADDER[0] + 1)
     if base:
@@ -240,6 +414,9 @@ def propose_tree(seq, draft_length, budget=15):
 def _propose_chains(seq, draft_length, k):
     """Up to k distinct continuation chains for the deepest ladder hit,
     frequency-ordered: no scoring until verify."""
+    if MMAP_MODE:
+        ch = _mmap_chain(seq, draft_length)
+        return [ch] if ch is not None else []
     for L in LADDER:
         if L < MIN_KEY or len(seq) < L:
             continue
@@ -251,6 +428,13 @@ def _propose_chains(seq, draft_length, k):
 
 
 def propose(seq, draft_length):
+    if MMAP_MODE:
+        ch = _mmap_chain(seq, draft_length)
+        if ch is not None:
+            _calls["hit"] += 1
+            return ch
+        _calls["miss"] += 1
+        return None
     for L in LADDER:
         if L < MIN_KEY or len(seq) < L:
             continue
@@ -282,7 +466,7 @@ _LAST_DUMP_FP = None
 
 
 def _dump():
-    if not STORE_PATH:
+    if MMAP_MODE or not STORE_PATH:
         return
     try:
         tmp = STORE_PATH + ".tmp"
@@ -349,6 +533,13 @@ def _dump():
         pass
 
 def _load():
+    if MMAP_MODE:
+        try:
+            _mmap_ensure()
+            _ui(f"[GS] mmap store ready (cap={_mmap_cap} -> {_mmap_target_path() or 'anon'})")
+        except Exception as ex:
+            _ui(f"[GS] mmap load failed: {ex}")
+        return
     if STORE_PATH and os.path.exists(STORE_PATH):
         try:
             with open(STORE_PATH, "rb") as f:
@@ -565,7 +756,7 @@ def install():
     # which never runs the exit hook — the periodic file would be stale
     # anyway. Save happens on any GRACEFUL stop; GS_DUMP_SECS>0 opts back
     # into the periodic thread.
-    if DUMP_SECS > 0:
+    if DUMP_SECS > 0 and not MMAP_MODE:
         threading.Thread(target=_dumper, daemon=True).start()
 
     _WATCH_SECS = float(os.environ.get("GS_WATCH_SECS", "300"))
