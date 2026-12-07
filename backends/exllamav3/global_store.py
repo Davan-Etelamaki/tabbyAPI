@@ -64,7 +64,31 @@ MMAP_MODE = os.environ.get("GS_MMAP", "0") == "1"
 MMAP_CAP = int(os.environ.get("GS_MMAP_CAP", "0"))
 
 _lad = {L: {} for L in LADDER}          # L -> {key_tuple: Counter(continuation)}
-_wm = {}                               # job id -> ingested length (watermark)
+_wm = {}                               # job key -> ingested length (watermark)
+_gs_serial = 0                         # monotonic counter backing per-job store keys
+_gs_key_lock = threading.Lock()
+
+
+def _job_key(job):
+    """Stable store key for one job.
+
+    id(job) alone is reused by CPython once a job is freed. The watermark reset only
+    triggers when the new stream is shorter than the stored length, so a recycled id on a
+    longer job keeps the previous job's watermark: ingest then starts mid-stream and skips
+    this job's own prefix, and proposals are read off a window sliced from the wrong base.
+    Pairing the id with a monotonic serial makes the key unique per job object lifetime, so
+    every new job starts at zero regardless of stream length.
+    """
+    key = getattr(job, "_gs_jid", None)
+    if key is None or key[0] != id(job):
+        global _gs_serial
+        with _gs_key_lock:
+            _gs_serial += 1
+            key = (id(job), _gs_serial)
+        job._gs_jid = key
+    return key
+
+
 _lock = threading.Lock()
 _calls = Counter()
 _HITFLAG = [0]                     # observability: hit/miss/fallback
@@ -617,7 +641,7 @@ def install():
             patched._spec = frozenset(spec)
             t = self.sequences[0].sequence_ids.torch()[0]
             n = int(t.shape[0])
-            jid = id(self)
+            jid = _job_key(self)
             w = _wm.get(jid, 0)
             if n < w:
                 w = 0
@@ -696,7 +720,7 @@ def install():
                 _calls["hyb_calls"] += 1
                 t = self.sequences[0].sequence_ids.torch()[0]
                 n = int(t.shape[0])
-                jid = id(self)
+                jid = _job_key(self)
                 tail = min(n, _HYB_CAP)     # BOUNDED slice: never O(context)
                 base = n - tail
                 seq = t[base:].tolist()
